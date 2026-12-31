@@ -78,6 +78,8 @@ jobs:
               f.write('\n'.join(paths) + '\n')
           print(f'{len(paths)} projects in manifest')
           PYEOF
+          echo "hotdogb-related projects in manifest:"
+          grep -E "hotdogb|sm8150|qcom-caf|oneplus" /tmp/projects.txt || true
           split -l 40 -d -a 3 /tmp/projects.txt /tmp/chunk-
           for chunk in /tmp/chunk-*; do
             echo "=== Syncing batch $chunk ($(wc -l < "$chunk") projects) ==="
@@ -89,18 +91,78 @@ jobs:
             rm -rf .repo/project-objects/*
             df -h / | tail -n 1
           done
+          echo "Device trees after sync:"
+          ls device/oneplus/ 2>/dev/null || echo "device/oneplus MISSING"
+          ls hardware/qcom-caf/ 2>/dev/null || echo "hardware/qcom-caf MISSING"
           # Free the git object stores; we only need the working tree now.
+          # (apply-patches.sh neutralizes barista beans, so lunch no longer
+          # needs a live .repo - that was the run #4 failure.)
           rm -rf .repo
-          # Drop prebuilts/other-device trees not needed for hotdogb to leave
-          # room for out/ during the build.
+          df -h
+
+      - name: Slim source tree to leave room for out/
+        run: |
+          cd ~/penguinos
+          echo "=== Largest top-level dirs before slim ==="
+          du -sh ./*/ 2>/dev/null | sort -h | tail -n 25
+          # Run #4 ended sync with only 29G free - far too little for out/.
+          # Drop trees a hotdogb vanilla build does not need.
           rm -rf external/chromium-webview/prebuilt/x86 \
                  external/chromium-webview/prebuilt/x86_64 \
                  external/chromium-webview/prebuilt/arm \
-                 prebuilts/qemu-kernel \
+                 prebuilts/qemu-kernel prebuilts/android-emulator \
+                 external/qemu external/swiftshader \
                  device/google device/generic device/amlogic device/linaro \
-                 kernel/prebuilts \
+                 kernel/prebuilts kernel_platform kernel/tests \
                  cts test platform_testing developers \
+                 tools/tradefederation tools/test \
+                 prebuilts/abi-dumps prebuilts/vndk prebuilts/runtime \
+                 prebuilts/module_sdk prebuilts/misc \
+                 art/test \
                  external/rust/android-crates-io 2>/dev/null || true
+          # Keep only the newest prebuilt clang.
+          if [ -d prebuilts/clang/host/linux-x86 ]; then
+            ls prebuilts/clang/host/linux-x86 | grep '^clang-' | sort | head -n -1 | \
+              while read -r d; do rm -rf "prebuilts/clang/host/linux-x86/$d"; done
+            echo "Clang versions kept:"
+            ls prebuilts/clang/host/linux-x86 | grep '^clang-' || true
+          fi
+          # Keep only arm64 webview prebuilt.
+          if [ -d external/chromium-webview/prebuilt ]; then
+            for d in external/chromium-webview/prebuilt/*/; do
+              [ "$d" = "external/chromium-webview/prebuilt/arm64/" ] || rm -rf "$d"
+            done
+          fi
+          # Other vendors' device/vendor/hardware trees are not needed.
+          for d in device/*/; do
+            case "$d" in
+              device/oneplus/|device/qcom/|device/lineage/|device/common/) ;;
+              *) rm -rf "$d" ;;
+            esac
+          done
+          for d in vendor/*/; do
+            case "$d" in
+              vendor/aospa/|vendor/oneplus/|vendor/qcom/) ;;
+              *) rm -rf "$d" ;;
+            esac
+          done
+          for d in hardware/*/; do
+            case "$d" in
+              hardware/qcom/|hardware/qcom-caf/|hardware/oplus/|hardware/oneplus/|hardware/lineage/|hardware/libhardware/|hardware/ril/|hardware/interfaces/|hardware/google/) ;;
+              *) rm -rf "$d" ;;
+            esac
+          done
+          # Prebuilt gcc: keep arm64/arm/x86_64 + host, drop the rest.
+          if [ -d prebuilts/gcc/linux-x86 ]; then
+            for d in prebuilts/gcc/linux-x86/*/; do
+              case "$d" in
+                *aarch64*|*arm*|*x86_64*|*host*) ;;
+                *) rm -rf "$d" ;;
+              esac
+            done
+          fi
+          echo "=== Largest top-level dirs after slim ==="
+          du -sh ./*/ 2>/dev/null | sort -h | tail -n 25
           df -h
 
       - name: Apply hotdogb patches
@@ -112,8 +174,9 @@ jobs:
         run: |
           df -h
           FREE_GB=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
-          SWAP_GB=$((FREE_GB - 35))
-          if [ "$SWAP_GB" -gt 24 ]; then SWAP_GB=24; fi
+          # Reserve most free disk for out/; swap only what we can spare.
+          SWAP_GB=$((FREE_GB - 55))
+          if [ "$SWAP_GB" -gt 12 ]; then SWAP_GB=12; fi
           if [ "$SWAP_GB" -lt 4 ]; then SWAP_GB=4; fi
           echo "Free: ${FREE_GB}G, creating ${SWAP_GB}G swapfile"
           if sudo fallocate -l "${SWAP_GB}G" /swapfile2; then
@@ -130,6 +193,8 @@ jobs:
         run: |
           cd ~/penguinos
           export USE_CCACHE=0
+          # Dexpreopt costs a lot of disk/time in CI; skip it.
+          export WITH_DEXPREOPT=false
           if [ "${{ inputs.variant }}" = "gms" ]; then
             ./rom-build.sh oneplus7t -g -j4
           else
@@ -149,5 +214,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: build-log
-          path: ~/penguinos/out/error.log
+          path: |
+            ~/penguinos/out/error.log
+            ~/penguinos/out/build.log
           if-no-files-found: ignore
