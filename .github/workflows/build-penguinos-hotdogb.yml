@@ -24,9 +24,14 @@ jobs:
             /usr/local/share/boost /opt/hostedtoolcache /usr/share/swift \
             /usr/local/share/powershell /usr/share/miniconda \
             /usr/local/share/chromium /opt/microsoft /usr/share/az* \
-            /usr/local/julia* /opt/google /usr/local/share/vcpkg || true
+            /usr/local/julia* /opt/google /usr/local/share/vcpkg \
+            /usr/local/.ghcup /opt/pipx /usr/share/gradle* /usr/share/maven* \
+            /usr/lib/jvm /usr/local/lib/node_modules /opt/az \
+            /usr/share/kotlinc /home/runner/.rustup /home/runner/.cargo \
+            /usr/local/go /opt/hostedtoolcache/CodeQL || true
           sudo docker image prune -af || true
           sudo apt-get clean || true
+          sudo rm -rf /var/lib/apt/lists/* || true
           df -h
 
       - name: Install build dependencies
@@ -47,7 +52,7 @@ jobs:
           chmod a+x ~/bin/repo
           echo "$HOME/bin" >> "$GITHUB_PATH"
 
-      - name: Sync PenguinOS source (shallow)
+      - name: Sync PenguinOS source (shallow, in batches)
         run: |
           df -h
           mkdir -p ~/penguinos && cd ~/penguinos
@@ -55,14 +60,47 @@ jobs:
             --git-lfs --depth=1
           mkdir -p .repo/local_manifests
           cp "$GITHUB_WORKSPACE/local_manifests/hotdogb.xml" .repo/local_manifests/
-          repo sync -c --current-branch --no-tags --no-clone-bundle \
-            --optimized-fetch --prune -j8
+          # A full `repo sync` keeps both the git object stores (.repo) and the
+          # checked-out tree on disk at once, which fills the runner disk
+          # (~120G free) before sync finishes. Sync in batches of projects and
+          # delete the object stores after each batch, so peak usage is just
+          # the working tree plus one batch of git objects.
+          repo manifest > /tmp/manifest.xml
+          python3 - <<'PYEOF'
+          import xml.etree.ElementTree as ET
+          root = ET.parse('/tmp/manifest.xml').getroot()
+          paths = []
+          for p in root.iter('project'):
+              path = p.get('path') or p.get('name')
+              if path and path not in paths:
+                  paths.append(path)
+          with open('/tmp/projects.txt', 'w') as f:
+              f.write('\n'.join(paths) + '\n')
+          print(f'{len(paths)} projects in manifest')
+          PYEOF
+          split -l 40 -d -a 3 /tmp/projects.txt /tmp/chunk-
+          for chunk in /tmp/chunk-*; do
+            echo "=== Syncing batch $chunk ($(wc -l < "$chunk") projects) ==="
+            # shellcheck disable=SC2046
+            repo sync -c --current-branch --no-tags --no-clone-bundle \
+              --optimized-fetch --prune -j8 $(cat "$chunk") || \
+            repo sync -c --current-branch --no-tags --no-clone-bundle \
+              --optimized-fetch --prune --force-sync -j8 $(cat "$chunk")
+            rm -rf .repo/project-objects/*
+            df -h / | tail -n 1
+          done
           # Free the git object stores; we only need the working tree now.
           rm -rf .repo
-          # Drop prebuilts for other arches to save space.
+          # Drop prebuilts/other-device trees not needed for hotdogb to leave
+          # room for out/ during the build.
           rm -rf external/chromium-webview/prebuilt/x86 \
                  external/chromium-webview/prebuilt/x86_64 \
-                 prebuilts/qemu-kernel/x86_64 2>/dev/null || true
+                 external/chromium-webview/prebuilt/arm \
+                 prebuilts/qemu-kernel \
+                 device/google device/generic device/amlogic device/linaro \
+                 kernel/prebuilts \
+                 cts test platform_testing developers \
+                 external/rust/android-crates-io 2>/dev/null || true
           df -h
 
       - name: Apply hotdogb patches
@@ -74,9 +112,9 @@ jobs:
         run: |
           df -h
           FREE_GB=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
-          SWAP_GB=$((FREE_GB - 30))
+          SWAP_GB=$((FREE_GB - 35))
           if [ "$SWAP_GB" -gt 24 ]; then SWAP_GB=24; fi
-          if [ "$SWAP_GB" -lt 8 ]; then SWAP_GB=8; fi
+          if [ "$SWAP_GB" -lt 4 ]; then SWAP_GB=4; fi
           echo "Free: ${FREE_GB}G, creating ${SWAP_GB}G swapfile"
           if sudo fallocate -l "${SWAP_GB}G" /swapfile2; then
             sudo chmod 600 /swapfile2 || true
