@@ -121,16 +121,78 @@ print(f"Removed {len(removed)} duplicate qcom-common modules from {hw_path}")
 PYEOF
 fi
 
+# 6) Run #7 got past lunch and the qcom-common dedupe, then soong bootstrap
+#    failed on the next duplicate-module set (6 duplicates + 1 unknown type):
+#    a) vendor.lineage.health / health-service.default are defined by BOTH
+#       vendor/aospa/interfaces/health (PenguinOS native, same lineage_health
+#       soong_config) and hardware/lineage/interfaces/health (added by us).
+#       Drop the Lineage copy; livedisplay/touch/power-libperfmgr stay.
+#    b) vendor.qti.hardware.memtrack-service: hardware/qcom-caf/common/memtrack
+#       duplicates device/qcom/vendor-common/memtrack. Drop ours.
+#    c) libqti_vndfwk_detect / libvndfwk_detect_jni.qti / vndfwk.detect:
+#       hardware/qcom-caf/common/fwk-detect duplicates
+#       vendor/qcom/opensource/core-utils/fwk-detect. Strip only those three
+#       modules, keeping CneApp.libvndfwk_detect_jni.qti_symlink which the
+#       sm8150-common vendor blobs require.
+#    d) csuite_test is not a recognized module type in this tree (the slim
+#       step deletes test/), and its only use is a flicker test in
+#       frameworks/base. Strip that one module.
+rm -rf hardware/lineage/interfaces/health
+rm -rf hardware/qcom-caf/common/memtrack
+python3 - <<'PYEOF'
+import re, os
+
+def strip_modules(path, drop_names=(), drop_types=()):
+    if not os.path.isfile(path):
+        print(f"strip_modules: {path} not present, skipping")
+        return
+    lines = open(path).read().splitlines(keepends=True)
+    out, removed, i = [], [], 0
+    while i < len(lines):
+        m = re.match(r'^([A-Za-z_][A-Za-z0-9_]*)\s*\{', lines[i])
+        if m:
+            depth, j, block = 0, i, []
+            while j < len(lines):
+                block.append(lines[j])
+                stripped = re.sub(r'"(?:[^"\\]|\\.)*"', '""', lines[j])
+                depth += stripped.count('{') - stripped.count('}')
+                j += 1
+                if depth <= 0:
+                    break
+            name_m = re.search(r'name:\s*"([^"]+)"', ''.join(block))
+            name = name_m.group(1) if name_m else None
+            if m.group(1) in drop_types or name in drop_names:
+                removed.append(name or m.group(1))
+            else:
+                out.extend(block)
+            i = j
+        else:
+            out.append(lines[i])
+            i += 1
+    open(path, 'w').write(''.join(out))
+    print(f"Stripped {removed} from {path}")
+
+strip_modules(
+    "hardware/qcom-caf/common/fwk-detect/Android.bp",
+    drop_names={"libqti_vndfwk_detect", "libvndfwk_detect_jni.qti",
+                "vndfwk.detect"},
+)
+strip_modules(
+    "frameworks/base/libs/WindowManager/Shell/tests/flicker/pip/Android.bp",
+    drop_types={"csuite_test"},
+)
+PYEOF
+
 # Drop .git dirs from any fallback clones to save disk for out/.
 find device/oneplus vendor/oneplus hardware/qcom-caf hardware/oplus \
-     hardware/oneplus kernel/oneplus device/lineage hardware/lineage \
-     packages/apps/LunarisDolby -maxdepth 3 -name .git -type d \
-     -exec rm -rf {} + 2>/dev/null || true
+  hardware/oneplus kernel/oneplus device/lineage hardware/lineage \
+  packages/apps/LunarisDolby -maxdepth 3 -name .git -type d \
+  -exec rm -rf {} + 2>/dev/null || true
 
 echo "Patches applied. Key files:"
 ls -l device/oneplus/hotdogb/lineage_hotdogb.mk \
-      device/oneplus/hotdogb/device.mk \
-      hardware/qcom-caf/common/common.mk
+  device/oneplus/hotdogb/device.mk \
+  hardware/qcom-caf/common/common.mk
 df -h / | tail -n 1
 echo "Now build with:"
 echo "  ./rom-build.sh oneplus7t -g    # GMS build"
