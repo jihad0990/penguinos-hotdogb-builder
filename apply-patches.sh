@@ -83,6 +83,44 @@ fi
 #    added in the local manifest. If soong complains about missing
 #    modules, check those two trees first.
 
+# 5) Run #6 died in soong bootstrap: 92 modules are defined in BOTH
+#    hardware/qcom-caf/common/Android.bp (Lineage, added by us) and
+#    device/qcom/common/Android.bp (AOSPA, inherited by aospa-target.mk).
+#    Strip only the duplicate-named modules from the Lineage copy, keeping
+#    its unique ones (audio_kernel_headers, qti_*_headers, hidl_vendor_*
+#    interfaces, ...) that the sm8150 audio/display/media HALs may need.
+if [ -f hardware/qcom-caf/common/Android.bp ] && [ -f device/qcom/common/Android.bp ]; then
+  python3 - <<'PYEOF'
+import re
+hw_path = "hardware/qcom-caf/common/Android.bp"
+dev_path = "device/qcom/common/Android.bp"
+dev_names = set(re.findall(r'name:\s*"([^"]+)"', open(dev_path).read()))
+lines = open(hw_path).read().splitlines(keepends=True)
+out, removed, i = [], [], 0
+while i < len(lines):
+    if re.match(r'^[A-Za-z_][A-Za-z0-9_]*\s*\{', lines[i]):
+        depth, j, block = 0, i, []
+        while j < len(lines):
+            block.append(lines[j])
+            stripped = re.sub(r'"(?:[^"\\]|\\.)*"', '""', lines[j])
+            depth += stripped.count('{') - stripped.count('}')
+            j += 1
+            if depth <= 0:
+                break
+        m = re.search(r'name:\s*"([^"]+)"', ''.join(block))
+        if m and m.group(1) in dev_names:
+            removed.append(m.group(1))
+        else:
+            out.extend(block)
+        i = j
+    else:
+        out.append(lines[i])
+        i += 1
+open(hw_path, 'w').write(''.join(out))
+print(f"Removed {len(removed)} duplicate qcom-common modules from {hw_path}")
+PYEOF
+fi
+
 # Drop .git dirs from any fallback clones to save disk for out/.
 find device/oneplus vendor/oneplus hardware/qcom-caf hardware/oplus \
      hardware/oneplus kernel/oneplus device/lineage hardware/lineage \
