@@ -183,10 +183,84 @@ strip_modules(
 )
 PYEOF
 
+# 7) Run #8 got past lunch and all duplicate-module fixes, then soong
+#    bootstrap failed on namespace imports that do not exist in this tree:
+#    a) hardware/lineage/interfaces/power-libperfmgr imports
+#       hardware/google/pixel/power-libperfmgr, which PenguinOS does not
+#       sync (Lineage trees get it from hardware/google/pixel). Clone that
+#       tree and keep only power-libperfmgr, which the Lineage power
+#       service links against; the rest would add unneeded modules.
+#    b) hardware/oplus imports vendor/qcom/opensource/commonsys-intf/display,
+#       but that tree's Android.bp declares no soong_namespace (its modules
+#       are in the root namespace), so the import itself is fatal. Rather
+#       than guess each case, strip every soong_namespace import that
+#       points at a namespace no Android.bp in the tree defines; such an
+#       import can never resolve, and the modules it meant to reach stay
+#       visible through the root/ancestor namespace.
+clone_if_missing hardware/google/pixel https://github.com/LineageOS/android_hardware_google_pixel lineage-24.0
+if [ -d hardware/google/pixel ]; then
+  find hardware/google/pixel -mindepth 1 -maxdepth 1 \
+    ! -name power-libperfmgr ! -name Android.bp -exec rm -rf {} +
+fi
+python3 - <<'PYEOF'
+import os, re
+
+defined = set()
+bp_files = []
+for root, dirs, files in os.walk("."):
+    dirs[:] = [d for d in dirs if d not in ("out", ".repo", ".git")]
+    if "Android.bp" in files:
+        path = os.path.join(root, "Android.bp")
+        try:
+            text = open(path, errors="ignore").read()
+        except OSError:
+            continue
+        if "soong_namespace" in text:
+            defined.add(os.path.normpath(root))
+            bp_files.append(path)
+
+for path in bp_files:
+    lines = open(path, errors="ignore").read().splitlines(keepends=True)
+    out, removed = [], []
+    in_namespace = in_imports = False
+    depth = 0
+    for line in lines:
+        if not in_namespace and re.match(r"\s*soong_namespace\s*\{", line):
+            in_namespace, depth = True, line.count("{") - line.count("}")
+            out.append(line)
+            continue
+        if in_namespace:
+            if not in_imports and re.search(r"imports\s*:\s*\[", line):
+                in_imports = True
+                out.append(line)
+                continue
+            if in_imports:
+                if "]" in line:
+                    in_imports = False
+                    out.append(line)
+                    continue
+                m = re.search(r'"([^"]+)"', line)
+                if m and os.path.normpath(m.group(1)) not in defined:
+                    removed.append(m.group(1))
+                    continue
+                out.append(line)
+                continue
+            depth += line.count("{") - line.count("}")
+            if depth <= 0:
+                in_namespace = False
+            out.append(line)
+            continue
+        out.append(line)
+    if removed:
+        open(path, "w").write("".join(out))
+        print(f"Stripped nonexistent namespace imports {removed} from {path}")
+print(f"Namespace import check done: {len(defined)} namespaces defined")
+PYEOF
+
 # Drop .git dirs from any fallback clones to save disk for out/.
 find device/oneplus vendor/oneplus hardware/qcom-caf hardware/oplus \
   hardware/oneplus kernel/oneplus device/lineage hardware/lineage \
-  packages/apps/LunarisDolby -maxdepth 3 -name .git -type d \
+  packages/apps/LunarisDolby hardware/google/pixel -maxdepth 3 -name .git -type d \
   -exec rm -rf {} + 2>/dev/null || true
 
 echo "Patches applied. Key files:"
