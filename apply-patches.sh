@@ -257,6 +257,71 @@ for path in bp_files:
 print(f"Namespace import check done: {len(defined)} namespaces defined")
 PYEOF
 
+# 8) Run #9 got past lunch, duplicates and namespace imports, then soong
+#    bootstrap failed on 4 undefined-module errors:
+#    a) hardware/qcom-caf/common header modules depend (via
+#       generated_kernel_header_defaults) on qti_audio_kernel_uapi /
+#       qti_display_kernel_uapi, which QTI kernel trees provide from
+#       techpack/*/Android.bp. The Triton sm8150 kernel has no such
+#       modules. Find where the defaults are defined, print them for the
+#       log, and strip only those two missing names from it; the
+#       generated kernel headers themselves still provide the includes.
+#       If the defaults are not defined anywhere in this tree, bring in
+#       the minimal Lineage vendor/lineage build/soong pieces that
+#       define them (generated_kernel_includes + defaults).
+#    b) external/rust/pica's libpica_uci_packets depends on pdl_rust,
+#       which the PenguinOS manifest does not sync. Nothing in the
+#       hotdogb product uses libpica, so drop that tree if pdl_rust is
+#       indeed undefined.
+echo "=== Section 8: kernel-header defaults / pica ==="
+grep -rl --include=Android.bp 'name: "generated_kernel_header_defaults"' . \
+  2>/dev/null | grep -v '^\./out/' > /tmp/gkhd-files.txt || true
+echo "generated_kernel_header_defaults defined in:"
+cat /tmp/gkhd-files.txt || true
+if [ -s /tmp/gkhd-files.txt ]; then
+  while read -r f; do
+    echo "--- $f (defaults block) ---"
+    grep -n -A 15 'name: "generated_kernel_header_defaults"' "$f" | head -20 || true
+  done < /tmp/gkhd-files.txt
+  python3 - <<'PYEOF'
+import re
+missing = {"qti_audio_kernel_uapi", "qti_display_kernel_uapi"}
+for path in open("/tmp/gkhd-files.txt").read().split():
+    text = open(path, errors="ignore").read()
+    new = text
+    for name in missing:
+        # Remove the quoted name as a list element, with its comma.
+        new = re.sub(r'\[\s*"%s"\s*\]' % re.escape(name), "[]", new)
+        new = re.sub(r'"%s"\s*,\s*' % re.escape(name), "", new)
+        new = re.sub(r',\s*"%s"' % re.escape(name), "", new)
+        new = new.replace('"%s"' % name, '""')
+    if new != text:
+        open(path, "w").write(new)
+        print(f"Stripped missing uapi refs from {path}")
+    else:
+        print(f"No uapi refs to strip in {path}")
+PYEOF
+else
+  echo "Defaults not defined in tree - cloning minimal vendor/lineage"
+  clone_if_missing vendor/lineage https://github.com/LineageOS/android_vendor_lineage lineage-24.0
+  if [ -d vendor/lineage ]; then
+    find vendor/lineage -mindepth 1 -maxdepth 1 \
+      ! -name build ! -name tools ! -name Android.bp \
+      -exec rm -rf {} +
+    find vendor/lineage/build -mindepth 1 -maxdepth 1 \
+      ! -name soong -exec rm -rf {} + 2>/dev/null || true
+    find vendor/lineage/tools -mindepth 1 -maxdepth 1 \
+      ! -name clean_headers.sh -exec rm -rf {} + 2>/dev/null || true
+    ls vendor/lineage/build/soong/ vendor/lineage/tools/ || true
+  fi
+fi
+if grep -rq --include=Android.bp 'name: "pdl_rust"' . 2>/dev/null; then
+  echo "pdl_rust is defined; keeping external/rust/pica"
+else
+  echo "pdl_rust undefined in tree - removing external/rust/pica"
+  rm -rf external/rust/pica
+fi
+
 # Drop .git dirs from any fallback clones to save disk for out/.
 find device/oneplus vendor/oneplus hardware/qcom-caf hardware/oplus \
   hardware/oneplus kernel/oneplus device/lineage hardware/lineage \
