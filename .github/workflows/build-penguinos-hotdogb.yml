@@ -1,0 +1,102 @@
+name: Build PenguinOS for OnePlus 7T (hotdogb)
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "gms or vanilla"
+        required: true
+        default: "vanilla"
+        type: choice
+        options: [vanilla, gms]
+
+jobs:
+  build:
+    # Public repo = 4 vCPU / 16 GB RAM runner, free.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/share/boost /opt/hostedtoolcache /usr/share/swift \
+            /usr/local/share/powershell /usr/share/miniconda || true
+          sudo docker image prune -af || true
+          sudo apt-get clean || true
+          df -h
+
+      - name: Add swap (linking Android needs lots of RAM)
+        run: |
+          sudo fallocate -l 24G /swapfile2 || sudo dd if=/dev/zero of=/swapfile2 bs=1M count=24576
+          sudo chmod 600 /swapfile2
+          sudo mkswap /swapfile2
+          sudo swapon /swapfile2
+          free -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git-core gnupg flex bison build-essential zip curl \
+            zlib1g-dev libc6-dev-i386 x11proto-core-dev libx11-dev lib32z1-dev \
+            libgl1-mesa-dev libxml2-utils xsltproc unzip fontconfig libncurses-dev \
+            python3 bc ccache git-lfs
+          git config --global user.email "builder@example.com"
+          git config --global user.name "Builder"
+          git lfs install
+
+      - name: Install repo tool
+        run: |
+          mkdir -p ~/bin
+          curl -s https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+          chmod a+x ~/bin/repo
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Sync PenguinOS source (shallow)
+        run: |
+          mkdir -p ~/penguinos && cd ~/penguinos
+          repo init -u https://github.com/Project-PenguinOS/manifest -b celerity \
+            --git-lfs --depth=1
+          mkdir -p .repo/local_manifests
+          cp "$GITHUB_WORKSPACE/local_manifests/hotdogb.xml" .repo/local_manifests/
+          repo sync -c --current-branch --no-tags --no-clone-bundle \
+            --optimized-fetch --prune -j8
+          # Free the git object store; the build only needs the working tree.
+          rm -rf .repo
+          # Drop prebuilts for other architectures.
+          rm -rf external/chromium-webview/prebuilt/x86 \
+                 external/chromium-webview/prebuilt/x86_64 \
+                 prebuilts/qemu-kernel/x86_64 2>/dev/null || true
+          df -h
+
+      - name: Apply hotdogb patches
+        run: |
+          cd ~/penguinos
+          bash "$GITHUB_WORKSPACE/apply-patches.sh"
+
+      - name: Build
+        run: |
+          cd ~/penguinos
+          export USE_CCACHE=0
+          if [ "${{ inputs.variant }}" = "gms" ]; then
+            ./rom-build.sh oneplus7t -g -j4
+          else
+            ./rom-build.sh oneplus7t -l -j4
+          fi
+
+      - name: Upload ROM zip
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: penguinos-hotdogb-${{ inputs.variant }}
+          path: ~/penguinos/out/target/product/hotdogb/*.zip
+          if-no-files-found: error
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: ~/penguinos/out/error.log
+          if-no-files-found: ignore
