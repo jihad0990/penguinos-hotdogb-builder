@@ -41,6 +41,19 @@ sed -i 's|device/oneplus/oneplus7t/device.mk|device/oneplus/hotdogb/device.mk|' 
 sed -i 's|PRODUCT_DEVICE := oneplus7t|PRODUCT_DEVICE := hotdogb|' \
   vendor/aospa/products/oneplus7t/aospa_oneplus7t.mk
 
+# 1b) Run #5 failed at lunch: vendor/aospa/target/product/aospa-target.mk
+#     inherits device/qcom/common/common.mk, which hard-errors when
+#     TARGET_BOARD_PLATFORM is not yet defined. AOSPA device trees define it
+#     in device.mk (product phase); the crDroid hotdogb tree only defines it
+#     in BoardConfigCommon.mk (board phase, too late). Define it at the top
+#     of device.mk so it is set before both sm8150-common/common.mk and
+#     aospa-target.mk are inherited. msmnile = sm8150 (OnePlus 7T).
+if ! grep -q '^TARGET_BOARD_PLATFORM' device/oneplus/hotdogb/device.mk; then
+  sed -i '1i # PenguinOS/AOSPA: qcom common needs the platform in product phase.\nTARGET_BOARD_PLATFORM := msmnile\n' \
+    device/oneplus/hotdogb/device.mk
+fi
+grep -n '^TARGET_BOARD_PLATFORM' device/oneplus/hotdogb/device.mk
+
 # 2) Neutralize barista dependency sync for oneplus7t. The shipped beans.xml
 #    pulls old AOSPA "topaz" device/kernel/vendor trees into the same paths
 #    our crDroid 17.0 trees already occupy, and barista needs a live .repo
