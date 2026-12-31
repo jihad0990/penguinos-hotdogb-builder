@@ -36,6 +36,23 @@
   <project path="hardware/lineage/interfaces"
            name="LineageOS/android_hardware_lineage_interfaces"
            remote="github" revision="lineage-24.0" />
+
+  <!-- hardware/qcom-caf trees: sm8150-common inherits
+       hardware/qcom-caf/common/common.mk and uses the sm8150 audio/display/media
+       HALs. PenguinOS manifest has no qcom-caf projects, so add LineageOS ones. -->
+  <project path="hardware/qcom-caf/common"
+           name="LineageOS/android_hardware_qcom-caf_common"
+           remote="github" revision="lineage-24.0" />
+  <project path="hardware/qcom-caf/sm8150/audio"
+           name="LineageOS/android_hardware_qcom_audio"
+           remote="github" revision="lineage-24.0-caf-sm8150" />
+  <project path="hardware/qcom-caf/sm8150/display"
+           name="LineageOS/android_hardware_qcom_display"
+           remote="github" revision="lineage-24.0-caf-sm8150" />
+  <project path="hardware/qcom-caf/sm8150/media"
+           name="LineageOS/android_hardware_qcom_media"
+           remote="github" revision="lineage-24.0-caf-sm8150" />
+
   <!-- vendor/gms is a private Codeberg repo (401 on anonymous fetch) and
        is not needed for the vanilla build; drop it so repo sync works. -->
   <remove-project name="PenguinOS/android_vendor_gms" />
