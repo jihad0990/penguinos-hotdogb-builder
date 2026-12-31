@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <!-- OnePlus 7T (hotdogb) device trees for PenguinOS (celerity / Android 17)
+       Sources: crDroid 17.0 trees (actively maintained for hotdogb on Android 17)
+       + LineageOS 24.0 sepolicy/interfaces that the common tree depends on. -->
+
+  <project path="device/oneplus/hotdogb"
+           name="jihad0990/android_device_oneplus_hotdogb"
+           remote="github" revision="17.0" />
+  <project path="device/oneplus/sm8150-common"
+           name="jihad0990/android_device_oneplus_sm8150-common"
+           remote="github" revision="17.0" />
+  <project path="kernel/oneplus/sm8150"
+           name="jihad0990/Triton_kernel_sm8150_oneplus"
+           remote="github" revision="7.3.x-A17" />
+  <project path="vendor/oneplus/hotdogb"
+           name="crdroidandroid/proprietary_vendor_oneplus_hotdogb"
+           remote="gitlab" revision="17.0" />
+  <project path="vendor/oneplus/sm8150-common"
+           name="jihad0990/proprietary_vendor_oneplus_sm8150-common"
+           remote="github" revision="17.0" />
+  <project path="hardware/oplus"
+           name="jihad0990/android_hardware_oplus"
+           remote="github" revision="17.0-extras" />
+  <project path="hardware/oneplus"
+           name="jihad0990/android_hardware_oneplus"
+           remote="github" revision="17.0" />
+  <project path="packages/apps/LunarisDolby"
+           name="jihad0990/android_packages_apps_LunarisDolby"
+           remote="github" revision="17.0" />
+
+  <!-- Dependencies referenced by sm8150-common (BoardConfigCommon.mk / common.mk) -->
+  <project path="device/lineage/sepolicy"
+           name="LineageOS/android_device_lineage_sepolicy"
+           remote="github" revision="lineage-24.0" />
+  <project path="hardware/lineage/interfaces"
+           name="LineageOS/android_hardware_lineage_interfaces"
+           remote="github" revision="lineage-24.0" />
+</manifest>
