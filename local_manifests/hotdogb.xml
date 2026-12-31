@@ -36,4 +36,7 @@
   <project path="hardware/lineage/interfaces"
            name="LineageOS/android_hardware_lineage_interfaces"
            remote="github" revision="lineage-24.0" />
+  <!-- vendor/gms is a private Codeberg repo (401 on anonymous fetch) and
+       is not needed for the vanilla build; drop it so repo sync works. -->
+  <remove-project name="PenguinOS/android_vendor_gms" />
 </manifest>
