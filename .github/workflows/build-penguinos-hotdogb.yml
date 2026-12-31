@@ -22,18 +22,12 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
             /usr/local/share/boost /opt/hostedtoolcache /usr/share/swift \
-            /usr/local/share/powershell /usr/share/miniconda || true
+            /usr/local/share/powershell /usr/share/miniconda \
+            /usr/local/share/chromium /opt/microsoft /usr/share/az* \
+            /usr/local/julia* /opt/google /usr/local/share/vcpkg || true
           sudo docker image prune -af || true
           sudo apt-get clean || true
           df -h
-
-      - name: Add swap (linking Android needs lots of RAM)
-        run: |
-          sudo fallocate -l 24G /swapfile2 || sudo dd if=/dev/zero of=/swapfile2 bs=1M count=24576
-          sudo chmod 600 /swapfile2
-          sudo mkswap /swapfile2
-          sudo swapon /swapfile2
-          free -h
 
       - name: Install build dependencies
         run: |
@@ -55,6 +49,7 @@ jobs:
 
       - name: Sync PenguinOS source (shallow)
         run: |
+          df -h
           mkdir -p ~/penguinos && cd ~/penguinos
           repo init -u https://github.com/Project-PenguinOS/manifest -b celerity \
             --git-lfs --depth=1
@@ -62,9 +57,9 @@ jobs:
           cp "$GITHUB_WORKSPACE/local_manifests/hotdogb.xml" .repo/local_manifests/
           repo sync -c --current-branch --no-tags --no-clone-bundle \
             --optimized-fetch --prune -j8
-          # Free the git object store; the build only needs the working tree.
+          # Free the git object stores; we only need the working tree now.
           rm -rf .repo
-          # Drop prebuilts for other architectures.
+          # Drop prebuilts for other arches to save space.
           rm -rf external/chromium-webview/prebuilt/x86 \
                  external/chromium-webview/prebuilt/x86_64 \
                  prebuilts/qemu-kernel/x86_64 2>/dev/null || true
@@ -74,6 +69,24 @@ jobs:
         run: |
           cd ~/penguinos
           bash "$GITHUB_WORKSPACE/apply-patches.sh"
+
+      - name: Add swap after sync (linking Android needs lots of RAM)
+        run: |
+          df -h
+          FREE_GB=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
+          SWAP_GB=$((FREE_GB - 30))
+          if [ "$SWAP_GB" -gt 24 ]; then SWAP_GB=24; fi
+          if [ "$SWAP_GB" -lt 8 ]; then SWAP_GB=8; fi
+          echo "Free: ${FREE_GB}G, creating ${SWAP_GB}G swapfile"
+          if sudo fallocate -l "${SWAP_GB}G" /swapfile2; then
+            sudo chmod 600 /swapfile2 || true
+            sudo mkswap /swapfile2 || true
+            sudo swapon /swapfile2 || echo "swapon failed; continuing without extra swap"
+          else
+            echo "Could not create swapfile; continuing without extra swap"
+          fi
+          free -h
+          df -h
 
       - name: Build
         run: |
