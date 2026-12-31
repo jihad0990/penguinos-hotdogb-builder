@@ -322,6 +322,71 @@ else
   rm -rf external/rust/pica
 fi
 
+# 9) Run #10: lunch OK, soong bootstrap failed compiling the vendor/lineage
+#    generator cloned in section 8:
+#      vendor/lineage/build/soong/generator/generator.go:220:46:
+#      undefined: android.PathForSourceRelaxed
+#    PenguinOS build/soong has no PathForSourceRelaxed; the globbed dep
+#    files all exist, so PathForSource is equivalent here.
+#    Also, PenguinOS never exports the lineageVarsPlugin soong config
+#    (that is vendor/lineage/config/BoardConfigSoong.mk in Lineage), so
+#    generated_kernel_includes / prebuilt_kernel_includes would next fail
+#    analysis with "unknown variable $(KERNEL_...)". Give the generator
+#    sane hotdogb defaults for every variable its Android.bp uses when
+#    the soong config does not provide them.
+echo "=== Section 9: vendor/lineage generator compatibility ==="
+GEN_GO=vendor/lineage/build/soong/generator/generator.go
+VAR_GO=vendor/lineage/build/soong/generator/variables.go
+if [ -f "$GEN_GO" ]; then
+  sed -i 's/android\.PathForSourceRelaxed(/android.PathForSource(/g' "$GEN_GO"
+  grep -n "PathForSource" "$GEN_GO" || true
+fi
+if [ -f "$VAR_GO" ] && ! grep -q "hotdogbDefaults" "$VAR_GO"; then
+  python3 - <<'PYEOF2'
+path = "vendor/lineage/build/soong/generator/variables.go"
+text = open(path).read()
+text = text.replace('import (\n\t"fmt"\n', 'import (\n\t"fmt"\n\t"os"\n')
+defaults = """
+// hotdogbDefaults: PenguinOS does not export the lineageVarsPlugin
+// soong config, so fall back to values for the OnePlus 7T build.
+func hotdogbDefaults(name string) (string, bool) {
+	wd, _ := os.Getwd()
+	switch name {
+	case "KERNEL_ARCH":
+		return "arm64", true
+	case "KERNEL_BUILD_OUT_PREFIX":
+		return wd + "/", true
+	case "KERNEL_CROSS_COMPILE":
+		return "", true
+	case "KERNEL_MAKE_CMD":
+		return "make", true
+	case "KERNEL_MAKE_FLAGS":
+		return "-j4", true
+	case "KERNEL_PATH":
+		return "", true
+	case "PATH_OVERRIDE_SOONG":
+		return "PATH=" + wd + "/prebuilts/clang/host/linux-x86/clang-stable/bin:" + wd + "/prebuilts/build-tools/linux-x86/bin:$PATH", true
+	case "TARGET_KERNEL_SOURCE":
+		return "kernel/oneplus/sm8150", true
+	case "TARGET_KERNEL_PLATFORM_TARGET":
+		return "", true
+	case "TARGET_PREBUILT_KERNEL_HEADERS":
+		return "", true
+	}
+	return "", false
+}
+"""
+text = text.replace("func lineageExpandVariables", defaults + "\nfunc lineageExpandVariables", 1)
+old = "\t\tif lineageVars.IsSet(name) {\n\t\t\treturn lineageVars.String(name), nil\n\t\t}"
+new = old + "\n\t\tif v, ok := hotdogbDefaults(name); ok {\n\t\t\treturn v, nil\n\t\t}"
+assert old in text, "anchor not found"
+text = text.replace(old, new, 1)
+open(path, "w").write(text)
+print("Patched", path)
+PYEOF2
+  grep -n "hotdogbDefaults" "$VAR_GO" | head -3 || true
+fi
+
 # Drop .git dirs from any fallback clones to save disk for out/.
 find device/oneplus vendor/oneplus hardware/qcom-caf hardware/oplus \
   hardware/oneplus kernel/oneplus device/lineage hardware/lineage \
