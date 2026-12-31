@@ -120,12 +120,26 @@ jobs:
                  prebuilts/module_sdk prebuilts/misc \
                  art/test \
                  external/rust/android-crates-io 2>/dev/null || true
-          # Keep only the newest prebuilt clang.
+          # Keep the prebuilt clang version(s) Android.bp actually
+          # references (run #6: slim kept only clang-stable and deleted
+          # clang-r522817, so soong bootstrap failed with 54x
+          # "failed to find directory clang-r522817"). Also keep symlinks
+          # such as clang-stable (they cost no disk).
           if [ -d prebuilts/clang/host/linux-x86 ]; then
-            ls prebuilts/clang/host/linux-x86 | grep '^clang-' | sort | head -n -1 | \
-              while read -r d; do rm -rf "prebuilts/clang/host/linux-x86/$d"; done
-            echo "Clang versions kept:"
-            ls prebuilts/clang/host/linux-x86 | grep '^clang-' || true
+              KEEP_CLANG=$(grep -oE 'clang-[A-Za-z0-9._-]+' \
+                prebuilts/clang/host/linux-x86/Android.bp | sort -u)
+              echo "Clang dirs referenced by Android.bp: $KEEP_CLANG"
+              for d in prebuilts/clang/host/linux-x86/clang-*; do
+                  [ -e "$d" ] || [ -L "$d" ] || continue
+                  base=$(basename "$d")
+                  if [ -L "$d" ] || echo "$KEEP_CLANG" | grep -qx "$base"; then
+                    echo "Keeping clang: $base"
+                  else
+                        rm -rf "$d"
+              fi
+              done
+              echo "Clang versions kept:"
+              ls -la prebuilts/clang/host/linux-x86 | grep 'clang-' || true
           fi
           # Keep only arm64 webview prebuilt.
           if [ -d external/chromium-webview/prebuilt ]; then
