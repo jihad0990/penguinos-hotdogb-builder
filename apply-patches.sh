@@ -1106,3 +1106,58 @@ for round_no in range(4):
     if not changed:
         break
 PYEOF18
+
+# --- Section 19: align AOSPA qcom HIDL interface partition to vendor ---
+#     Run #21: soong partition mismatch for
+#     vendor/aospa/interfaces/qcom/fm/1.0/Android.bp module
+#     vendor.qti.hardware.fm@1.0: partition system_ext != vendor
+#     (prebuilt). The crDroid vendor prebuilts live on vendor, while
+#     AOSPA's qcom hidl_interface modules declare
+#     system_ext_specific: true. Align them to vendor (least-breaking:
+#     matches prebuilt). Applied generically to all hidl_interface
+#     blocks under vendor/aospa/interfaces (fm, perf, btconfigstore,
+#     cryptfshw, capabilityconfigstore, bluetooth_audio share the
+#     pattern and would fail one run at a time otherwise).
+echo "=== Section 19: align aospa qcom hidl interfaces to vendor ==="
+python3 - <<'PYEOF19' || echo "Section 19 partition scan failed; continuing"
+import os, re
+
+ROOT = "vendor/aospa/interfaces"
+changed = []
+if os.path.isdir(ROOT):
+    for dirpath, _dirs, files in os.walk(ROOT):
+        if "Android.bp" not in files:
+            continue
+        path = os.path.join(dirpath, "Android.bp")
+        with open(path) as f:
+            text = f.read()
+        # Only inside hidl_interface { ... } blocks (brace-matched).
+        out = []
+        i = 0
+        new_text = text
+        for m in re.finditer(r'hidl_interface\s*\{', text):
+            depth = 0
+            j = m.end() - 1
+            while j < len(text):
+                if text[j] == '{':
+                    depth += 1
+                elif text[j] == '}':
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            block = text[m.start():j + 1]
+            fixed = block.replace("system_ext_specific: true,",
+                                  "vendor: true,")
+            if fixed != block:
+                new_text = new_text.replace(block, fixed, 1)
+                name = re.search(r'name:\s*"([^"]+)"', block)
+                print(f"Section 19: {path} "
+                      f"{name.group(1) if name else '?'} "
+                      f"system_ext_specific -> vendor")
+        if new_text != text:
+            with open(path, 'w') as f:
+                f.write(new_text)
+            changed.append(path)
+print(f"Section 19 scan: changed {len(changed)} files")
+PYEOF19
