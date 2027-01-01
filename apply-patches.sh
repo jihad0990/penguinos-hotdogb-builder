@@ -750,3 +750,103 @@ for round_no in range(4):
     if not changed:
         break
 PYEOF15
+
+# 16) Run #17: soong analysis failed on tools/netsim/proto/Android.bp
+#     (lines 1/10/23): depends on undefined module "tools_netsim_license".
+#     That license module lives in a tree the slim step deletes, and
+#     section 15's scan did not cover license references. License entries
+#     are metadata only, so strip undefined names from licenses /
+#     default_applicable_licenses lists anywhere in the
+#     tree (same idea as stripping undefined defaults in section 15).
+#     netsim is a host emulator tool a vanilla ROM does not need, so also
+#     drop tools/netsim Android.bp files, unless one defines a name used
+#     by a non-test/tool file; package-root/namespace files are trimmed
+#     to those blocks only (run #14 lesson). Iterate like section 15,
+#     since dropping a file can orphan further references.
+echo "=== Section 16: strip undefined license refs, drop netsim ==="
+python3 - <<'PYEOF16' || echo "Section 16 license scan failed; continuing"
+import os, re
+LICENSE_RE = re.compile(
+    r'\b(licenses|default_applicable_licenses)'
+    r'\s*:\s*\[(.*?)\]', re.S)
+NAME_RE = re.compile(r'\bname\s*:\s*"([^"]+)"')
+QUOTED_RE = re.compile(r'"([^"]+)"')
+DROP_MARKERS = ('/tests/', '/test/', '/cts/', '/mts/', '/javatests/',
+                '/tools/', 'benchmark', '/fuzz')
+
+def is_module_ref(ref):
+    return bool(ref) and ':' not in ref and '/' not in ref \
+        and not ref.endswith(('.bp', '.mk', '.so', '.jar', '.aar'))
+
+for round_no in range(4):
+    bp_files = []
+    for root, dirs, files in os.walk('.'):
+        dirs[:] = [d for d in dirs if d not in ('.repo', '.git', 'out')]
+        if 'Android.bp' in files:
+            bp_files.append(os.path.join(root, 'Android.bp'))
+    texts, defined = {}, set()
+    for path in bp_files:
+        try:
+            texts[path] = open(path, errors='ignore').read()
+        except OSError:
+            texts[path] = ''
+        defined.update(NAME_RE.findall(texts[path]))
+    used_by_essential = set()
+    for path, text in texts.items():
+        if not any(m in path for m in DROP_MARKERS):
+            used_by_essential.update(QUOTED_RE.findall(text))
+    changed = []
+    for path, text in texts.items():
+        # 1) Strip undefined license references anywhere in the tree.
+        undef_licenses = []
+        for _kind, body in LICENSE_RE.findall(text):
+            undef_licenses += [r for r in QUOTED_RE.findall(body)
+                               if is_module_ref(r) and r not in defined]
+        if undef_licenses:
+            new_text = text
+            for name in set(undef_licenses):
+                new_text = re.sub(r'"%s"\s*,\s*' % re.escape(name), '',
+                                  new_text)
+                new_text = re.sub(r',\s*"%s"' % re.escape(name), '',
+                                  new_text)
+                new_text = re.sub(r'"%s"' % re.escape(name), '', new_text)
+            if new_text != text:
+                print(f"Stripping undefined licenses {sorted(set(undef_licenses))} from {path}")
+                with open(path, 'w') as f:
+                    f.write(new_text)
+                texts[path] = text = new_text
+                changed.append(path)
+        # 2) Drop/trim netsim host-tool files (not needed for the ROM).
+        if '/tools/netsim/' not in path and not path.startswith('./tools/netsim/'):
+            continue
+        if '_package_root' in text or 'soong_namespace' in text:
+            blocks = re.findall(
+                r'\w+_package_root\s*\{[^{}]*\}|soong_namespace\s*\{[^{}]*\}',
+                text)
+            rest = text
+            for b in blocks:
+                rest = rest.replace(b, '')
+            rest = re.sub(r'//.*', '', rest).strip()
+            if blocks and rest:
+                print(f"Trimming {path} to package-root/namespace blocks only")
+                with open(path, 'w') as f:
+                    f.write('// Trimmed by apply-patches.sh section 16: kept only\n')
+                    f.write('// package-root/namespace definitions.\n')
+                    f.write('\n\n'.join(blocks) + '\n')
+                changed.append(path)
+                continue
+            if blocks:
+                continue  # already trimmed to package-root/namespace only
+            print(f"Keeping {path}: defines a package root / namespace")
+            continue
+        own_names = NAME_RE.findall(text)
+        if any(n in used_by_essential for n in own_names):
+            print(f"Keeping {path}: defines {own_names} used by essential files")
+            continue
+        print(f"Dropping netsim host-tool file {path}")
+        os.remove(path)
+        changed.append(path)
+    print(f"Section 16 scan round {round_no + 1}: changed {len(changed)} files")
+    if not changed:
+        break
+PYEOF16
