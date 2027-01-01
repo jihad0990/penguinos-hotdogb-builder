@@ -53,7 +53,11 @@
            name="LineageOS/android_hardware_qcom_media"
            remote="github" revision="lineage-24.0-caf-sm8150" />
 
-  <!-- vendor/gms is a private Codeberg repo (401 on anonymous fetch) and
-       is not needed for the vanilla build; drop it so repo sync works. -->
-  <remove-project name="PenguinOS/android_vendor_gms" />
+  <!-- vendor/gms is not needed for the vanilla build; drop it so repo
+       sync works and disk is saved. Upstream renamed it on 2027-01-01
+       (PenguinOS/android_vendor_gms -> Project-PenguinOS/gms), which broke
+       run #19 sync; optional="true" keeps a future rename from aborting
+       sync again. -->
+  <remove-project name="Project-PenguinOS/gms" optional="true" />
+  <remove-project name="PenguinOS/android_vendor_gms" optional="true" />
 </manifest>
