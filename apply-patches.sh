@@ -532,6 +532,28 @@ for round_no in range(3):
         undefined = [r for r in refs if r not in defined]
         if not undefined:
             continue
+        # Package roots / namespaces are referenced implicitly (by HIDL/AIDL
+        # package name or namespace path), never as a quoted module name, so
+        # the used_by_non_test check cannot see them. Run #14: this scan
+        # dropped the Android.bp files defining hidl_package_root
+        # "hidl.test" / "hidl2aidl.test" and soong then failed analysis on
+        # every HIDL test interface under system/tools/hidl/. So when such a
+        # file must go, keep only its package-root / namespace blocks (they
+        # have no module deps) and drop the rest of the file.
+        if '_package_root' in text or 'soong_namespace' in text:
+            blocks = re.findall(
+                r'\w+_package_root\s*\{[^{}]*\}|soong_namespace\s*\{[^{}]*\}',
+                text)
+            if blocks:
+                print(f"Trimming {path} to package-root/namespace blocks only; undefined refs {undefined}")
+                with open(path, 'w') as f:
+                    f.write('// Trimmed by apply-patches.sh section 12: kept only\n')
+                    f.write('// package-root/namespace definitions.\n')
+                    f.write('\n\n'.join(blocks) + '\n')
+                removed.append(path)
+                continue
+            print(f"Keeping {path}: defines a package root / namespace; undefined refs {undefined}")
+            continue
         own_names = NAME_RE.findall(text)
         if any(n in used_by_non_test for n in own_names):
             print(f"Keeping {path}: defines {own_names} used by non-test files; undefined refs {undefined}")
@@ -546,3 +568,38 @@ PYEOF12
 ls packages/modules/NpuManager/tests/cts/Android.bp \
   frameworks/libs/systemui/mechanics/tests/Android.bp \
   frameworks/libs/systemui/mechanics/compose/tests/Android.bp 2>&1 || true
+
+# 13) Run #14: Build step failed in soong Android.bp analysis (never reached
+#     compilation) with "Cannot find package root specification" for package
+#     roots 'hidl2aidl.test' and 'hidl.test', from the HIDL test interfaces
+#     under system/tools/hidl/hidl2aidl/test/ and system/tools/hidl/test/.
+#     Section 12's generic scan had dropped the Android.bp files defining
+#     those hidl_package_root blocks (package roots are referenced implicitly
+#     by package name, so the scan's used-by-non-test check could not see
+#     them). Section 12 now trims such files to their package-root blocks
+#     instead of deleting them; as a safety net, recreate either root at its
+#     test directory if it is still missing anywhere in the tree.
+echo "=== Section 13: ensure HIDL test package roots exist ==="
+ensure_hidl_root() {
+  local root_name="$1" root_dir="$2"
+  if grep -rq --include='Android.bp' --exclude-dir=out \
+       "\"$root_name\"" . 2>/dev/null; then
+    echo "hidl_package_root $root_name already defined:"
+    grep -rl --include='Android.bp' --exclude-dir=out \
+      "\"$root_name\"" . 2>/dev/null | head -n 5 || true
+  else
+    echo "hidl_package_root $root_name MISSING - recreating in $root_dir/Android.bp"
+    mkdir -p "$root_dir"
+    cat >> "$root_dir/Android.bp" <<BP_EOF
+
+// Recreated by apply-patches.sh section 13 (run #14 fix).
+hidl_package_root {
+    name: "$root_name",
+    use_current: true,
+}
+BP_EOF
+    cat "$root_dir/Android.bp"
+  fi
+}
+ensure_hidl_root "hidl.test" "system/tools/hidl/test"
+ensure_hidl_root "hidl2aidl.test" "system/tools/hidl/hidl2aidl/test"
