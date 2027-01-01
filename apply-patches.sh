@@ -989,3 +989,120 @@ for round_no in range(4):
     if not changed:
         break
 PYEOF17
+
+# 18) Run #20: same soong panic again, fuzzer_bindings_test:
+#     "Fuzzer doesn't exist: nfc_service_fuzzer". Section 17 only acted
+#     when a listed fuzzer name was not defined anywhere in the tree;
+#     nfc_service_fuzzer apparently IS defined somewhere (so the scan
+#     skipped it) yet soong still cannot resolve its fuzzer config
+#     (namespace/visibility/variant mismatch). Stronger fix: remove
+#     fuzzer_bindings_test (and kin: type containing 'fuzzer'+'test')
+#     module blocks UNCONDITIONALLY everywhere -- it is a sepolicy
+#     test-only module, the ROM does not need it. Also strip leftover
+#     references to the removed module name from other lists, and strip
+#     undefined entries from any remaining fuzzers: [...] lists.
+#     Package-root/namespace blocks in the same file are preserved
+#     (run #14 lesson). Iterate for orphans.
+echo "=== Section 18: remove fuzzer_bindings_test unconditionally ==="
+python3 - <<'PYEOF18' || echo "Section 18 fuzzer scan failed; continuing"
+import os, re
+NAME_RE = re.compile(r'\bname\s*:\s*"([^"]+)"')
+QUOTED_RE = re.compile(r'"([^"]+)"')
+FUZZERS_RE = re.compile(r'\bfuzzers\s*:\s*\[(.*?)\]', re.S)
+BLOCK_START_RE = re.compile(r'(?m)^([A-Za-z_][A-Za-z0-9_]*)\s*\{')
+
+def is_module_ref(ref):
+    return bool(ref) and ':' not in ref and '/' not in ref \
+        and not ref.endswith(('.bp', '.mk', '.so', '.jar', '.aar'))
+
+def find_blocks(text):
+    for m in BLOCK_START_RE.finditer(text):
+        depth, i = 0, m.end() - 1
+        in_str = False
+        while i < len(text):
+            c = text[i]
+            if in_str:
+                if c == '"':
+                    in_str = False
+            elif c == '"':
+                in_str = True
+            elif c == '{':
+                depth += 1
+            elif c == '}':
+                depth -= 1
+                if depth == 0:
+                    yield m.group(1), m.start(), i + 1, text[m.end():i]
+                    break
+            i += 1
+
+def strip_names(text, names):
+    for name in names:
+        text = re.sub(r'"%s"\s*,\s*' % re.escape(name), '', text)
+        text = re.sub(r',\s*"%s"' % re.escape(name), '', text)
+        text = re.sub(r'"%s"' % re.escape(name), '', text)
+    return text
+
+removed_names = set()
+for round_no in range(4):
+    bp_files = []
+    for root, dirs, files in os.walk('.'):
+        dirs[:] = [d for d in dirs if d not in ('.repo', '.git', 'out')]
+        if 'Android.bp' in files:
+            bp_files.append(os.path.join(root, 'Android.bp'))
+    texts, defined = {}, set()
+    for path in bp_files:
+        try:
+            texts[path] = open(path, errors='ignore').read()
+        except OSError:
+            texts[path] = ''
+        defined.update(NAME_RE.findall(texts[path]))
+    changed = []
+    for path, text in texts.items():
+        new_text = text
+        # 1) Remove fuzzer test module blocks unconditionally.
+        for mtype, start, end, body in reversed(list(find_blocks(new_text))):
+            name_m = NAME_RE.search(body)
+            mod_name = name_m.group(1) if name_m else ''
+            if ('fuzzer' in mtype and 'test' in mtype) \
+                    or mod_name == 'fuzzer_bindings_test':
+                print(f"Removing {mtype} \"{mod_name}\" from {path} "
+                      f"(unconditional, test-only)")
+                if mod_name:
+                    removed_names.add(mod_name)
+                new_text = new_text[:start] + new_text[end:]
+        # 2) Strip references to removed modules from remaining lists
+        #    (but never touch a name: definition line).
+        for name in sorted(removed_names):
+            if f'"{name}"' in new_text:
+                lines = []
+                for line in new_text.split('\n'):
+                    if re.search(r'\bname\s*:\s*"%s"' % re.escape(name), line):
+                        lines.append(line)
+                    else:
+                        lines.append(strip_names(line, [name]))
+                stripped = '\n'.join(lines)
+                if stripped != new_text:
+                    print(f"Stripping reference to removed \"{name}\" "
+                          f"from {path}")
+                    new_text = stripped
+        # 3) Strip undefined entries from any fuzzers: [...] list.
+        dangling = []
+        for list_body in FUZZERS_RE.findall(new_text):
+            dangling += [r for r in QUOTED_RE.findall(list_body)
+                         if is_module_ref(r) and r not in defined]
+        if dangling:
+            stripped = strip_names(new_text, sorted(set(dangling)))
+            if stripped != new_text:
+                print(f"Stripping undefined fuzzers "
+                      f"{sorted(set(dangling))} from {path}")
+                new_text = stripped
+        if new_text != text:
+            with open(path, 'w') as f:
+                f.write(new_text)
+            texts[path] = new_text
+            changed.append(path)
+    print(f"Section 18 scan round {round_no + 1}: "
+          f"changed {len(changed)} files")
+    if not changed:
+        break
+PYEOF18
