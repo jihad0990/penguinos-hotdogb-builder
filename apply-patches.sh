@@ -1211,3 +1211,65 @@ if os.path.isdir(ROOT):
             changed.append(path)
 print(f"Section 20 scan: changed {len(changed)} files")
 PYEOF20
+
+# --- Section 21: explicitly disable *_available on vendor HIDL interfaces ---
+#     Run #23: soong rejected vendor/aospa/interfaces/qcom/perf/2.3
+#     vendor.qti.hardware.perf@2.3 with BOTH "vendor_available: doesn't
+#     make sense at the same time as vendor: true" and "product_available:
+#     cannot provide product variant from a vendor module". Those flags
+#     are NOT in the Android.bp files (checked upstream: only
+#     system_ext_specific, which section 19 rewrites to vendor) - the
+#     hidl_interface module type injects vendor_available/product_available
+#     defaults, so section 20's strip-the-lines approach was a no-op and
+#     soong just reported a different module (fm in #22, perf@2.3 in #23).
+#     Override the injected defaults explicitly with false on every
+#     vendor hidl_interface under vendor/aospa/interfaces.
+echo "=== Section 21: vendor_available/product_available false on vendor hidl interfaces ==="
+python3 - <<'PYEOF21' || echo "Section 21 scan failed; continuing"
+import os, re
+
+ROOT = "vendor/aospa/interfaces"
+changed = []
+if os.path.isdir(ROOT):
+    for dirpath, _dirs, files in os.walk(ROOT):
+        if "Android.bp" not in files:
+            continue
+        path = os.path.join(dirpath, "Android.bp")
+        with open(path) as f:
+            text = f.read()
+        new_text = text
+        for m in re.finditer(r'hidl_interface\s*\{', text):
+            depth = 0
+            j = m.end() - 1
+            while j < len(text):
+                if text[j] == '{':
+                    depth += 1
+                elif text[j] == '}':
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            block = text[m.start():j + 1]
+            fixed = block
+            if re.search(r'\b(vendor|soc_specific|device_specific|proprietary):\s*true,', fixed):
+                # Normalize any existing true flags to false, then add
+                # whichever flag is still missing right after vendor line.
+                fixed = re.sub(r'(?m)^([ \t]*)(vendor_available|product_available):[ \t]*true,',
+                               r'\1\2: false,', fixed)
+                for flag in ("vendor_available", "product_available"):
+                    if not re.search(r'\b' + flag + r':', fixed):
+                        fixed = re.sub(r'(?m)^([ \t]*)(vendor|soc_specific|device_specific|proprietary):[ \t]*true,\n',
+                                       r'\1\2: true,\n\1' + flag + ': false,\n',
+                                       fixed, count=1)
+            if fixed != block:
+                new_text = new_text.replace(block, fixed, 1)
+                name = re.search(r'name:\s*"([^"]+)"', block)
+                print(f"Section 21: {path} "
+                      f"{name.group(1) if name else '?'} "
+                      f"vendor_available/product_available -> false")
+        if new_text != text:
+            with open(path, 'w') as f:
+                f.write(new_text)
+            changed.append(path)
+print(f"Section 21 scan: changed {len(changed)} files")
+PYEOF21
