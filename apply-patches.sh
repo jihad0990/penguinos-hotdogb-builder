@@ -638,3 +638,115 @@ fi
 ls tools/loganalysis/Android.bp \
   tools/loganalysis/javatests/Android.bp \
   packages/modules/Nfc/libnfc-nci/tools/casimir/Android.bp 2>&1 || true
+
+# 15) Run #16: Build step again failed fast in soong Android.bp analysis
+#     (93s, never reached compilation) - the same class of error as runs
+#     #11-#15: undefined-module references to defaults/libs defined in
+#     trees the slim step deletes (cts, test, platform_testing,
+#     tools/tradefederation, art/test, ...) or earlier sections drop.
+#     Soong reports only the first batch each run, so fixing named files
+#     one run at a time is whack-a-mole. Generalize section 12's scan to
+#     the whole tree instead:
+#       - Any Android.bp referencing an undefined "defaults" module: strip
+#         just that name from its defaults list. Defaults only contribute
+#         build flags (errorprone, tradefed, test-suite settings); a real
+#         library keeps building without them, as sections 12/14 already
+#         did by hand for collectors-helper / device-collectors.
+#       - Test/tool Android.bp files (tests/test/cts/mts/javatests/tools/
+#         benchmark/fuzz paths) referencing any other undefined module
+#         (libs, deps, required, ...): drop the file, unless it defines a
+#         name used by a non-test/tool file; package-root/namespace files
+#         are trimmed to those blocks only (run #14 lesson).
+#     Iterate, since dropping a file can orphan further references.
+echo "=== Section 15: generic undefined-module scan (whole tree) ==="
+python3 - <<'PYEOF15' || echo "Section 15 generic scan failed; continuing"
+import os, re
+DEFAULTS_RE = re.compile(r'\bdefaults\s*:\s*\[(.*?)\]', re.S)
+REF_RE = re.compile(
+    r'\b(libs|static_libs|header_libs|shared_libs|whole_static_libs|'
+    r'export_header_lib_headers|export_shared_lib_headers|'
+    r'export_static_lib_headers|runtime_libs|jni_libs|required|deps)'
+    r'\s*:\s*\[(.*?)\]', re.S)
+NAME_RE = re.compile(r'\bname\s*:\s*"([^"]+)"')
+QUOTED_RE = re.compile(r'"([^"]+)"')
+DROP_MARKERS = ('/tests/', '/test/', '/cts/', '/mts/', '/javatests/',
+                '/tools/', 'benchmark', '/fuzz')
+
+def is_module_ref(ref):
+    # Skip local ":module" refs, paths, and config-like strings.
+    return bool(ref) and ':' not in ref and '/' not in ref \
+        and not ref.endswith(('.bp', '.mk', '.so', '.jar', '.aar'))
+
+for round_no in range(4):
+    bp_files = []
+    for root, dirs, files in os.walk('.'):
+        dirs[:] = [d for d in dirs if d not in ('.repo', '.git', 'out')]
+        if 'Android.bp' in files:
+            bp_files.append(os.path.join(root, 'Android.bp'))
+    texts, defined = {}, set()
+    for path in bp_files:
+        try:
+            texts[path] = open(path, errors='ignore').read()
+        except OSError:
+            texts[path] = ''
+        defined.update(NAME_RE.findall(texts[path]))
+    used_by_essential = set()
+    for path, text in texts.items():
+        if not any(m in path for m in DROP_MARKERS):
+            used_by_essential.update(QUOTED_RE.findall(text))
+    changed = []
+    for path, text in texts.items():
+        droppable = any(m in path for m in DROP_MARKERS)
+        # 1) Strip undefined defaults references anywhere in the tree.
+        undef_defaults = []
+        for body in DEFAULTS_RE.findall(text):
+            undef_defaults += [r for r in QUOTED_RE.findall(body)
+                               if is_module_ref(r) and r not in defined]
+        if undef_defaults:
+            new_text = text
+            for name in set(undef_defaults):
+                new_text = re.sub(r'"%s"\s*,\s*' % re.escape(name), '',
+                                  new_text)
+                new_text = re.sub(r',\s*"%s"' % re.escape(name), '',
+                                  new_text)
+                new_text = re.sub(r'"%s"' % re.escape(name), '', new_text)
+            if new_text != text:
+                print(f"Stripping undefined defaults {sorted(set(undef_defaults))} from {path}")
+                with open(path, 'w') as f:
+                    f.write(new_text)
+                texts[path] = text = new_text
+                changed.append(path)
+        # 2) Drop/trim test/tool files with other undefined module refs.
+        if not droppable:
+            continue
+        refs = []
+        for _kind, body in REF_RE.findall(text):
+            refs += [r for r in QUOTED_RE.findall(body) if is_module_ref(r)]
+        undefined = [r for r in refs if r not in defined]
+        if not undefined:
+            continue
+        if '_package_root' in text or 'soong_namespace' in text:
+            blocks = re.findall(
+                r'\w+_package_root\s*\{[^{}]*\}|soong_namespace\s*\{[^{}]*\}',
+                text)
+            if blocks:
+                print(f"Trimming {path} to package-root/namespace blocks only; undefined refs {undefined}")
+                with open(path, 'w') as f:
+                    f.write('// Trimmed by apply-patches.sh section 15: kept only\n')
+                    f.write('// package-root/namespace definitions.\n')
+                    f.write('\n\n'.join(blocks) + '\n')
+                changed.append(path)
+                continue
+            print(f"Keeping {path}: defines a package root / namespace; undefined refs {undefined}")
+            continue
+        own_names = NAME_RE.findall(text)
+        if any(n in used_by_essential for n in own_names):
+            print(f"Keeping {path}: defines {own_names} used by essential files; undefined refs {undefined}")
+            continue
+        print(f"Dropping test/tool file {path}: undefined refs {undefined}")
+        os.remove(path)
+        changed.append(path)
+    print(f"Section 15 scan round {round_no + 1}: changed {len(changed)} files")
+    if not changed:
+        break
+PYEOF15
