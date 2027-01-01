@@ -446,3 +446,25 @@ df -h / | tail -n 1
 echo "Now build with:"
 echo "  ./rom-build.sh oneplus7t -g    # GMS build"
 echo "  ./rom-build.sh oneplus7t -l    # vanilla build"
+
+# 11) Run #12: soong bootstrap compiled fully and the mkdir panic is gone;
+#     analysis then failed on 3 undefined-module errors, all in test-only
+#     Android.bp files that a vanilla ROM build does not need:
+#       packages/modules/AdServices/adservices/tests/cts/Android.bp:19
+#         "CtsAdServicesDeviceTestCases" depends on undefined "mts_defaults"
+#       packages/modules/AdServices/adservices/libraries/collectors-helper/tests/Android.bp:20
+#         "AdServicesCollectorsHelperTests" depends on undefined
+#         "u_threaded_context_h_headers"
+#       packages/modules/Connectivity/nearby/tests/integration/privileged/Android.bp:20
+#         "NearbyIntegrationTestPrivileged" depends on undefined module
+#         "NearbyIntegrationTestPrivileged"
+#     Those defaults/headers live in namespaces these test files cannot see
+#     in the PenguinOS tree. Drop the three test Android.bp files; nothing
+#     in the ROM depends on CTS/integration test modules.
+echo "=== Section 11: drop test modules with undefined deps ==="
+rm -f packages/modules/AdServices/adservices/tests/cts/Android.bp \
+  packages/modules/AdServices/adservices/libraries/collectors-helper/tests/Android.bp \
+  packages/modules/Connectivity/nearby/tests/integration/privileged/Android.bp
+ls packages/modules/AdServices/adservices/tests/cts/Android.bp \
+  packages/modules/AdServices/adservices/libraries/collectors-helper/tests/Android.bp \
+  packages/modules/Connectivity/nearby/tests/integration/privileged/Android.bp 2>&1 || true
