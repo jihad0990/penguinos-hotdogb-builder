@@ -502,7 +502,7 @@ import os, re
 REF_RE = re.compile(r'\b(defaults|libs|static_libs|header_libs|shared_libs)\s*:\s*\[(.*?)\]', re.S)
 NAME_RE = re.compile(r'\bname\s*:\s*"([^"]+)"')
 QUOTED_RE = re.compile(r'"([^"]+)"')
-TEST_MARKERS = ('/tests/', '/test/', '/cts/', '/mts/')
+TEST_MARKERS = ('/tests/', '/test/', '/cts/', '/mts/', '/javatests/')
 for round_no in range(3):
     bp_files = []
     for root, dirs, files in os.walk('.'):
@@ -603,3 +603,38 @@ BP_EOF
 }
 ensure_hidl_root "hidl.test" "system/tools/hidl/test"
 ensure_hidl_root "hidl2aidl.test" "system/tools/hidl/hidl2aidl/test"
+
+# 14) Run #15: HIDL package-root errors gone (section 13 worked); soong
+#     analysis then failed on 4 undefined-module errors, all defaults from
+#     trees the slim step deletes (tools/tradefederation) or section 8 drops
+#     (external/rust/pica):
+#       tools/loganalysis/Android.bp:19
+#         "loganalysis" depends on undefined "tradefed_defaults"
+#       tools/loganalysis/javatests/Android.bp:20
+#         "loganalysis-tests" depends on undefined "tradefed_defaults"
+#       packages/modules/AdServices/adservices/libraries/device-collectors/Android.bp:5
+#         "adservices-device-collectors-lib" depends on undefined
+#         "tradefed_errorprone_defaults"
+#       packages/modules/Nfc/libnfc-nci/tools/casimir/Android.bp:19
+#         "casimir_nci_packets_rust_gen" depends on undefined
+#         "pdl_rust_generator_defaults"
+#     Section 12's generic scan missed these because none of the paths match
+#     its test markers (javatests is now added above). loganalysis and the
+#     casimir rust generator are host/test tools a vanilla ROM does not
+#     need, so drop their Android.bp files. adservices-device-collectors-lib
+#     is a real library, so only strip its dangling errorprone defaults
+#     reference, as section 12 did for collectors-helper.
+echo "=== Section 14: drop tool modules with undefined defaults ==="
+rm -f tools/loganalysis/Android.bp \
+  tools/loganalysis/javatests/Android.bp \
+  packages/modules/Nfc/libnfc-nci/tools/casimir/Android.bp
+DC_BP=packages/modules/AdServices/adservices/libraries/device-collectors/Android.bp
+if [ -f "$DC_BP" ] && grep -q 'tradefed_errorprone_defaults' "$DC_BP"; then
+  grep -n -B2 -A2 'tradefed_errorprone_defaults' "$DC_BP" || true
+  sed -i '/tradefed_errorprone_defaults/d' "$DC_BP"
+  echo "Stripped dangling defaults from $DC_BP:"
+  cat "$DC_BP"
+fi
+ls tools/loganalysis/Android.bp \
+  tools/loganalysis/javatests/Android.bp \
+  packages/modules/Nfc/libnfc-nci/tools/casimir/Android.bp 2>&1 || true
