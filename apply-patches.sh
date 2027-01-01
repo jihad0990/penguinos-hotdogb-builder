@@ -387,6 +387,51 @@ PYEOF2
   grep -n "hotdogbDefaults" "$VAR_GO" | head -3 || true
 fi
 
+# 10) Run #11: soong compiled fine (generator fix worked), then analysis
+#     panicked at startup:
+#       panic: module type "mkdir" is already registered
+#       lineage/soong/mkdir.RegisterBuildComponents .../mkdir/init.go:28
+#     The minimal vendor/lineage cloned in section 8 also ships a
+#     soong-lineage-mkdir plugin, but PenguinOS vendor/aospa/soong
+#     already registers the identical "mkdir" module type (same code,
+#     only the mkdir.mk include path differs - and section 8 deleted
+#     vendor/lineage/build/core, so the Lineage copy could not work
+#     anyway). Drop the Lineage mkdir plugin, keep only the generator.
+echo "=== Section 10: drop duplicate lineage mkdir soong plugin ==="
+LINEAGE_SOONG_BP=vendor/lineage/build/soong/Android.bp
+if [ -f "$LINEAGE_SOONG_BP" ] && grep -q 'soong-lineage-mkdir' "$LINEAGE_SOONG_BP"; then
+  python3 - <<'PYEOF3'
+path = "vendor/lineage/build/soong/Android.bp"
+lines = open(path).read().splitlines(keepends=True)
+out = []
+i = 0
+removed = False
+while i < len(lines):
+    if lines[i].startswith("bootstrap_go_package {"):
+        # Find the end of this block (brace counting).
+        depth = 0
+        j = i
+        while j < len(lines):
+            depth += lines[j].count("{") - lines[j].count("}")
+            j += 1
+            if depth == 0:
+                break
+        block = "".join(lines[i:j])
+        if 'name: "soong-lineage-mkdir"' in block:
+            removed = True
+            i = j
+            continue
+    out.append(lines[i])
+    i += 1
+assert removed, "soong-lineage-mkdir block not found"
+open(path, "w").write("".join(out))
+print("Removed soong-lineage-mkdir from", path)
+PYEOF3
+  rm -rf vendor/lineage/build/soong/mkdir
+  grep -n 'bootstrap_go_package' -A 2 "$LINEAGE_SOONG_BP" || true
+  ls vendor/lineage/build/soong/
+fi
+
 # Drop .git dirs from any fallback clones to save disk for out/.
 find device/oneplus vendor/oneplus hardware/qcom-caf hardware/oplus \
   hardware/oneplus kernel/oneplus device/lineage hardware/lineage \
