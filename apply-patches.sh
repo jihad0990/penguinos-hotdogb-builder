@@ -468,3 +468,81 @@ rm -f packages/modules/AdServices/adservices/tests/cts/Android.bp \
 ls packages/modules/AdServices/adservices/tests/cts/Android.bp \
   packages/modules/AdServices/adservices/libraries/collectors-helper/tests/Android.bp \
   packages/modules/Connectivity/nearby/tests/integration/privileged/Android.bp 2>&1 || true
+
+# 12) Run #13: analysis failed on 4 more undefined-module errors:
+#       packages/modules/NpuManager/tests/cts/Android.bp:50
+#         "CtsNpuManagerTestCases" depends on undefined "cts_defaults"
+#       frameworks/libs/systemui/mechanics/tests/Android.bp:20 and
+#       frameworks/libs/systemui/mechanics/compose/tests/Android.bp:20
+#         depend on undefined "test_suite_robolectric_base_defaults"
+#       packages/modules/AdServices/adservices/libraries/collectors-helper/adservices/Android.bp:5
+#         "adservices-collectors-helper" depends on undefined
+#         "adservices_collectors_helper_defaults"
+#     cts_defaults / test_suite_robolectric_base_defaults are defined in
+#     the cts/test/platform_testing trees the slim step deletes, and the
+#     collectors-helper defaults was defined in the tests/Android.bp that
+#     section 11 deleted. Drop the three test Android.bp files, strip the
+#     now-dangling defaults reference from the collectors-helper library,
+#     then generically drop any other test-only Android.bp that references
+#     an undefined defaults/libs module and defines nothing used elsewhere,
+#     so the next soong pass does not fail on the next batch of the same.
+echo "=== Section 12: drop more test modules with undefined deps ==="
+rm -f packages/modules/NpuManager/tests/cts/Android.bp \
+  frameworks/libs/systemui/mechanics/tests/Android.bp \
+  frameworks/libs/systemui/mechanics/compose/tests/Android.bp
+CH_BP=packages/modules/AdServices/adservices/libraries/collectors-helper/adservices/Android.bp
+if [ -f "$CH_BP" ] && grep -q 'adservices_collectors_helper_defaults' "$CH_BP"; then
+  grep -n -B2 -A2 'adservices_collectors_helper_defaults' "$CH_BP" || true
+  sed -i '/adservices_collectors_helper_defaults/d' "$CH_BP"
+  echo "Stripped dangling defaults from $CH_BP:"
+  cat "$CH_BP"
+fi
+python3 - <<'PYEOF12' || echo "Section 12 generic scan failed; continuing"
+import os, re
+REF_RE = re.compile(r'\b(defaults|libs|static_libs|header_libs|shared_libs)\s*:\s*\[(.*?)\]', re.S)
+NAME_RE = re.compile(r'\bname\s*:\s*"([^"]+)"')
+QUOTED_RE = re.compile(r'"([^"]+)"')
+TEST_MARKERS = ('/tests/', '/test/', '/cts/', '/mts/')
+for round_no in range(3):
+    bp_files = []
+    for root, dirs, files in os.walk('.'):
+        dirs[:] = [d for d in dirs if d not in ('.repo', '.git', 'out')]
+        if 'Android.bp' in files:
+            bp_files.append(os.path.join(root, 'Android.bp'))
+    texts = {}
+    defined = set()
+    for path in bp_files:
+        try:
+            texts[path] = open(path, errors='ignore').read()
+        except OSError:
+            texts[path] = ''
+        defined.update(NAME_RE.findall(texts[path]))
+    # Names referenced by non-test files must not lose their definition.
+    used_by_non_test = set()
+    for path, text in texts.items():
+        if not any(m in path for m in TEST_MARKERS):
+            used_by_non_test.update(QUOTED_RE.findall(text))
+    removed = []
+    for path, text in texts.items():
+        if not any(m in path for m in TEST_MARKERS):
+            continue
+        refs = []
+        for _kind, body in REF_RE.findall(text):
+            refs.extend(QUOTED_RE.findall(body))
+        undefined = [r for r in refs if r not in defined]
+        if not undefined:
+            continue
+        own_names = NAME_RE.findall(text)
+        if any(n in used_by_non_test for n in own_names):
+            print(f"Keeping {path}: defines {own_names} used by non-test files; undefined refs {undefined}")
+            continue
+        print(f"Dropping test file {path}: undefined refs {undefined}")
+        os.remove(path)
+        removed.append(path)
+    print(f"Section 12 scan round {round_no + 1}: dropped {len(removed)} test Android.bp files")
+    if not removed:
+        break
+PYEOF12
+ls packages/modules/NpuManager/tests/cts/Android.bp \
+  frameworks/libs/systemui/mechanics/tests/Android.bp \
+  frameworks/libs/systemui/mechanics/compose/tests/Android.bp 2>&1 || true
