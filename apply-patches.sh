@@ -1161,3 +1161,53 @@ if os.path.isdir(ROOT):
             changed.append(path)
 print(f"Section 19 scan: changed {len(changed)} files")
 PYEOF19
+
+# --- Section 20: drop vendor_available/product_available on vendor HIDL interfaces ---
+#     Run #22: soong rejected vendor/aospa/interfaces/qcom/fm/1.0
+#     vendor.qti.hardware.fm@1.0: "vendor_available: doesn't make sense
+#     at the same time as vendor: true". Section 19 aligned these
+#     hidl_interface blocks to vendor but left the *_available flags.
+#     Strip them from any hidl_interface block that is vendor (or
+#     soc/device specific), generically across vendor/aospa/interfaces
+#     so perf/btconfigstore/etc. do not fail one run at a time.
+echo "=== Section 20: drop *_available on vendor hidl interfaces ==="
+python3 - <<'PYEOF20' || echo "Section 20 scan failed; continuing"
+import os, re
+
+ROOT = "vendor/aospa/interfaces"
+changed = []
+if os.path.isdir(ROOT):
+    for dirpath, _dirs, files in os.walk(ROOT):
+        if "Android.bp" not in files:
+            continue
+        path = os.path.join(dirpath, "Android.bp")
+        with open(path) as f:
+            text = f.read()
+        new_text = text
+        for m in re.finditer(r'hidl_interface\s*\{', text):
+            depth = 0
+            j = m.end() - 1
+            while j < len(text):
+                if text[j] == '{':
+                    depth += 1
+                elif text[j] == '}':
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            block = text[m.start():j + 1]
+            fixed = block
+            if re.search(r'\b(vendor|soc_specific|device_specific):\s*true,', fixed):
+                fixed = re.sub(r'(?m)^[ \t]*(vendor_available|product_available):[ \t]*true,[ \t]*\n', '', fixed)
+            if fixed != block:
+                new_text = new_text.replace(block, fixed, 1)
+                name = re.search(r'name:\s*"([^"]+)"', block)
+                print(f"Section 20: {path} "
+                      f"{name.group(1) if name else '?'} "
+                      f"dropped *_available flags")
+        if new_text != text:
+            with open(path, 'w') as f:
+                f.write(new_text)
+            changed.append(path)
+print(f"Section 20 scan: changed {len(changed)} files")
+PYEOF20
