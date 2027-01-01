@@ -850,3 +850,142 @@ for round_no in range(4):
     if not changed:
         break
 PYEOF16
+
+# 17) Run #18: soong panicked in licensesPropertyGatherer for module
+#     "fuzzer_bindings_test": "Fuzzer doesn't exist:
+#     vold_native_service_fuzzer" (system/sepolicy validate_bindings.go
+#     addFuzzerConfigDeps). The sepolicy fuzzer_bindings_test module lists
+#     fuzzer modules by name; some live in trees the slim step deletes,
+#     and unlike undefined defaults/licenses (sections 15/16) this is a
+#     hard panic during analysis, not a clean undefined-module error.
+#     Generic fix: scan every Android.bp for fuzzer test modules
+#     (fuzzer_bindings_test and kin) whose fuzzers list names modules
+#     not defined anywhere in the tree. Such test modules are not needed
+#     for the ROM: remove the whole block, unless its name is referenced
+#     from another file, in which case strip only the undefined entries
+#     from its fuzzers list (keeping defined fuzzers). Also strip
+#     undefined entries from any other fuzzers: [...] list in the tree.
+#     Block removal preserves package-root/namespace blocks in the same
+#     file (run #14 lesson). Iterate, since removing a module can orphan
+#     further references.
+echo "=== Section 17: neutralize fuzzer_bindings_test dangling fuzzers ==="
+python3 - <<'PYEOF17' || echo "Section 17 fuzzer scan failed; continuing"
+import os, re
+NAME_RE = re.compile(r'\bname\s*:\s*"([^"]+)"')
+QUOTED_RE = re.compile(r'"([^"]+)"')
+FUZZERS_RE = re.compile(r'\bfuzzers\s*:\s*\[(.*?)\]', re.S)
+# Module types that gather fuzzer configs by name (sepolicy bindings test
+# and relatives). Match any type containing both 'fuzzer' and 'test'.
+BLOCK_START_RE = re.compile(r'(?m)^([A-Za-z_][A-Za-z0-9_]*)\s*\{')
+
+def is_module_ref(ref):
+    return bool(ref) and ':' not in ref and '/' not in ref \
+        and not ref.endswith(('.bp', '.mk', '.so', '.jar', '.aar'))
+
+def find_blocks(text):
+    """Yield (type, start, end, body) for top-level module blocks."""
+    for m in BLOCK_START_RE.finditer(text):
+        depth, i = 0, m.end() - 1
+        in_str = False
+        while i < len(text):
+            c = text[i]
+            if in_str:
+                if c == '"':
+                    in_str = False
+            elif c == '"':
+                in_str = True
+            elif c == '{':
+                depth += 1
+            elif c == '}':
+                depth -= 1
+                if depth == 0:
+                    yield m.group(1), m.start(), i + 1, text[m.end():i]
+                    break
+            i += 1
+
+def strip_names(text, names):
+    for name in names:
+        text = re.sub(r'"%s"\s*,\s*' % re.escape(name), '', text)
+        text = re.sub(r',\s*"%s"' % re.escape(name), '', text)
+        text = re.sub(r'"%s"' % re.escape(name), '', text)
+    return text
+
+for round_no in range(4):
+    bp_files = []
+    for root, dirs, files in os.walk('.'):
+        dirs[:] = [d for d in dirs if d not in ('.repo', '.git', 'out')]
+        if 'Android.bp' in files:
+            bp_files.append(os.path.join(root, 'Android.bp'))
+    texts, defined = {}, set()
+    for path in bp_files:
+        try:
+            texts[path] = open(path, errors='ignore').read()
+        except OSError:
+            texts[path] = ''
+        defined.update(NAME_RE.findall(texts[path]))
+    # Names quoted anywhere outside their own defining file.
+    referenced_elsewhere = {}
+    for path, text in texts.items():
+        for ref in QUOTED_RE.findall(text):
+            referenced_elsewhere.setdefault(ref, set()).add(path)
+    # Also treat a mention in any .mk file (e.g. PRODUCT_PACKAGES) as a
+    # reference, so such a module is stripped, not removed.
+    mk_texts = {}
+    for root, dirs, files in os.walk('.'):
+        dirs[:] = [d for d in dirs if d not in ('.repo', '.git', 'out')]
+        for fn in files:
+            if fn.endswith('.mk'):
+                p = os.path.join(root, fn)
+                try:
+                    mk_texts[p] = open(p, errors='ignore').read()
+                except OSError:
+                    pass
+    changed = []
+    for path, text in texts.items():
+        new_text = text
+        # 1) Fuzzer test modules listing undefined fuzzers: remove the
+        #    block, or strip dangling entries if referenced elsewhere.
+        for mtype, start, end, body in reversed(list(find_blocks(new_text))):
+            if 'fuzzer' not in mtype or 'test' not in mtype:
+                continue
+            refs = []
+            for list_body in FUZZERS_RE.findall(body):
+                refs += [r for r in QUOTED_RE.findall(list_body)
+                         if is_module_ref(r)]
+            undefined = sorted({r for r in refs if r not in defined})
+            if not undefined:
+                continue
+            name_m = NAME_RE.search(body)
+            mod_name = name_m.group(1) if name_m else mtype
+            others = referenced_elsewhere.get(mod_name, set()) - {path}
+            others |= {p for p, t in mk_texts.items()
+                       if re.search(r'\b%s\b' % re.escape(mod_name), t)}
+            if others:
+                block = strip_names(new_text[start:end], undefined)
+                print(f"Stripping undefined fuzzers {undefined} from "
+                      f"{mod_name} in {path} (referenced by {sorted(others)})")
+                new_text = new_text[:start] + block + new_text[end:]
+            else:
+                print(f"Removing {mtype} \"{mod_name}\" from {path}: "
+                      f"undefined fuzzers {undefined}")
+                new_text = new_text[:start] + new_text[end:]
+        # 2) Any remaining fuzzers: [...] list: strip undefined entries.
+        dangling = []
+        for list_body in FUZZERS_RE.findall(new_text):
+            dangling += [r for r in QUOTED_RE.findall(list_body)
+                         if is_module_ref(r) and r not in defined]
+        if dangling:
+            stripped = strip_names(new_text, sorted(set(dangling)))
+            if stripped != new_text:
+                print(f"Stripping undefined fuzzers {sorted(set(dangling))} "
+                      f"from {path}")
+                new_text = stripped
+        if new_text != text:
+            with open(path, 'w') as f:
+                f.write(new_text)
+            texts[path] = new_text
+            changed.append(path)
+    print(f"Section 17 scan round {round_no + 1}: changed {len(changed)} files")
+    if not changed:
+        break
+PYEOF17
